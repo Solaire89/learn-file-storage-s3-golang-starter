@@ -3,7 +3,11 @@ package main
 import (
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
 	"github.com/google/uuid"
@@ -40,13 +44,35 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	mediaType := header.Header.Get("Content-Type")
-	if mediaType == "" {
+	fileType := header.Header.Get("Content-Type")
+	if fileType == "" {
 		respondWithError(w, http.StatusBadRequest, "Missing Content-Type for thumbnails", nil)
+		return
 	}
-	b, err := io.ReadAll(file)
+	mediatype, _, err := mime.ParseMediaType(fileType)
+	if mediatype != "image/jpg" || mediatype != "image/png" {
+		respondWithError(w, http.StatusBadRequest, "Bad request", err)
+		return
+	}
+	var fileExtension = ""
+	fileTypeSlice := strings.Split(fileType, "/")
+	if len(fileTypeSlice) < 2 {
+		fileExtension = "/bin"
+	} else {
+		fileExtension = fileTypeSlice[1]
+	}
+
+	fileLink := fmt.Sprintf("%s.%s", videoIDString, fileExtension)
+	fileName := filepath.Join(cfg.assetsRoot, fileLink)
+	createdFile, err := os.Create(fileName)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Error reading file", err)
+		respondWithError(w, http.StatusInternalServerError, "Error creating file", err)
+		return
+	}
+	defer createdFile.Close()
+
+	if _, err = io.Copy(createdFile, file); err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error copying file to disk", err)
 		return
 	}
 
@@ -59,20 +85,11 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		respondWithError(w, http.StatusUnauthorized, "Not authorized to update this video", nil)
 		return
 	}
-
-	videoThumbnails[videoID] = thumbnail{
-		data:      b,
-		mediaType: mediaType,
-	}
-
-	url := fmt.Sprintf("http://localhost:%s/api/thumbnails/%s", cfg.port, videoID)
-	urlPointer := &url
-
-	video.ThumbnailURL = urlPointer
+	fullURL := fmt.Sprintf("http://localhost:%s/%s", cfg.port, fileName)
+	video.ThumbnailURL = &fullURL
 
 	err = cfg.db.UpdateVideo(video)
 	if err != nil {
-		delete(videoThumbnails, videoID)
 		respondWithError(w, http.StatusInternalServerError, "Couldn't update video", err)
 		return
 	}

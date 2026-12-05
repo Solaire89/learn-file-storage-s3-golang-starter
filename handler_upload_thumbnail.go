@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"mime"
@@ -50,8 +52,8 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	mediatype, _, err := mime.ParseMediaType(fileType)
-	if mediatype != "image/jpg" || mediatype != "image/png" {
-		respondWithError(w, http.StatusBadRequest, "Bad request", err)
+	if mediatype != "image/jpg" && mediatype != "image/png" {
+		respondWithError(w, http.StatusBadRequest, "Error: image is not jpg or png", err)
 		return
 	}
 	var fileExtension = ""
@@ -62,7 +64,15 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		fileExtension = fileTypeSlice[1]
 	}
 
-	fileLink := fmt.Sprintf("%s.%s", videoIDString, fileExtension)
+	key := make([]byte, 32)
+	_, err = rand.Read(key)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error generating random key", err)
+		return
+	}
+	urlStr := base64.URLEncoding.EncodeToString(key)
+
+	fileLink := fmt.Sprintf("%s.%s", urlStr, fileExtension)
 	fileName := filepath.Join(cfg.assetsRoot, fileLink)
 	createdFile, err := os.Create(fileName)
 	if err != nil {

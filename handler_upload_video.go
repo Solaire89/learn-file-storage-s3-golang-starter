@@ -2,13 +2,13 @@ package main
 
 import (
 	"crypto/rand"
-	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
-	"path/filepath"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
@@ -17,7 +17,7 @@ import (
 
 func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request) {
 	var uploadLimit int64 = 1 << 30 // 1 GB
-	http.MaxBytesReader(w, r.Response.Request.Body, uploadLimit)
+	r.Body = http.MaxBytesReader(w, r.Body, uploadLimit)
 
 	videoIDString := r.PathValue("videoID")
 	videoID, err := uuid.Parse(videoIDString)
@@ -58,10 +58,19 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 
 	fileType := header.Header.Get("Content-Type")
 
-	fileExtension, _, err := mime.ParseMediaType(fileType)
-	if fileExtension != "video/mp4" {
+	fileExtType, _, err := mime.ParseMediaType(fileType)
+	if fileExtType != "video/mp4" {
 		respondWithError(w, http.StatusBadRequest, "File type not supported", err)
 		return
+	}
+
+	fileExtension := ""
+	fileSlice := strings.Split(fileExtType, "/")
+	if len(fileSlice) < 2 {
+		respondWithError(w, http.StatusBadRequest, "File type not supported", err)
+		return
+	} else {
+		fileExtension = fileSlice[1]
 	}
 
 	tempFile, err := os.CreateTemp("", "tubely_temp.mp4")
@@ -69,7 +78,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		respondWithError(w, http.StatusInternalServerError, "Error creating temp file", err)
 		return
 	}
-	defer os.Remove("tubely_temp.mp4")
+	defer os.Remove(tempFile.Name())
 	defer tempFile.Close()
 
 	if _, err = io.Copy(tempFile, file); err != nil {
@@ -77,30 +86,53 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	key := make([]byte, 32)
+	aspectRatio, err := getVideoAspectRatio(tempFile.Name())
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error getting aspect ratio", err)
+		return
+	}
+	switch aspectRatio {
+	case "16:9":
+		aspectRatio = "landscape/"
+	case "9:16":
+		aspectRatio = "portrait/"
+	default:
+		aspectRatio = "other/"
+	}
+
+	key := make([]byte, 16)
 	_, err = rand.Read(key)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Error generating random key", err)
 		return
 	}
-	fileKey := base64.URLEncoding.EncodeToString(key)
+	fileKey := hex.EncodeToString(key)
+	fileLink := fmt.Sprintf("%s%s.%s", aspectRatio, fileKey, fileExtension)
 
-	fileLink := fmt.Sprintf("%s.%s", fileKey, fileExtension)
-	fileName := filepath.Join(cfg.assetsRoot, fileLink)
-	createdFile, err := os.Create(fileName)
-	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Error creating file", err)
+	if _, err = tempFile.Seek(0, io.SeekStart); err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error seeking file location", err)
 		return
 	}
-	defer createdFile.Close()
-
-	file.Seek(0, io.SeekStart)
-	cfg.s3Client.PutObject(r.Context(),
+	_, err = cfg.s3Client.PutObject(r.Context(),
 		&s3.PutObjectInput{
 			Bucket:      &cfg.s3Bucket,
-			Key:         &fileKey,
+			Key:         &fileLink,
 			Body:        tempFile,
-			ContentType: &fileExtension,
+			ContentType: &fileExtType,
 		},
 	)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error putting object in bucket", err)
+		return
+	}
+	bucketUrl := fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", cfg.s3Bucket, cfg.s3Region, fileLink)
+	video.VideoURL = &bucketUrl
+
+	err = cfg.db.UpdateVideo(video)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldn't update video", err)
+		return
+	}
+
+	respondWithJSON(w, http.StatusOK, video)
 }

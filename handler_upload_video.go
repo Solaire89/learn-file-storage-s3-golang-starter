@@ -109,15 +109,31 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	fileKey := hex.EncodeToString(key)
 	fileLink := fmt.Sprintf("%s%s.%s", aspectRatio, fileKey, fileExtension)
 
+	strings.Join([]string{fileKey, fileExtension}, "/")
+
 	if _, err = tempFile.Seek(0, io.SeekStart); err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Error seeking file location", err)
 		return
 	}
+
+	processedFile, err := processVideoForFastStart(tempFile.Name())
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error processing video for fast start", err)
+		return
+	}
+	openedProcessedFile, err := os.Open(processedFile)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error opening processed video", err)
+		return
+	}
+	defer os.Remove(openedProcessedFile.Name())
+	defer openedProcessedFile.Close()
+
 	_, err = cfg.s3Client.PutObject(r.Context(),
 		&s3.PutObjectInput{
 			Bucket:      &cfg.s3Bucket,
 			Key:         &fileLink,
-			Body:        tempFile,
+			Body:        openedProcessedFile,
 			ContentType: &fileExtType,
 		},
 	)

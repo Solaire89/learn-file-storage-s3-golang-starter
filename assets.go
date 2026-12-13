@@ -36,11 +36,11 @@ func getVideoAspectRatio(filepath string) (string, error) {
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("ffprobe error: %v", err)
 	}
-	if err = json.Unmarshal(buffPointer.Bytes(), &videoMetadata); err != nil {
+	if err := json.Unmarshal(buffPointer.Bytes(), &videoMetadata); err != nil {
 		return "", fmt.Errorf("error parsing json request: %v", err)
 	}
 	if len(videoMetadata.Streams) == 0 {
-		return "", errors.New("no vi")
+		return "", errors.New("no video streams found")
 	}
 	var ratioQuotient float64 = 0.0
 	var ratio string = ""

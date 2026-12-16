@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -16,7 +17,7 @@ import (
 )
 
 func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request) {
-	var uploadLimit int64 = 1 << 30 // 1 GB
+	const uploadLimit int64 = 1 << 30 // 1 GB
 	r.Body = http.MaxBytesReader(w, r.Body, uploadLimit)
 
 	videoIDString := r.PathValue("videoID")
@@ -45,32 +46,26 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	}
 
 	if userID != video.UserID {
-		respondWithError(w, http.StatusUnauthorized, "Error: Unauthorized", err)
+		respondWithError(w, http.StatusUnauthorized, "Not authorized to update this video", nil)
 		return
 	}
 
 	file, header, err := r.FormFile("video")
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Error getting file from memory", err)
+		respondWithError(w, http.StatusBadRequest, "Unable to parse from file", err)
 		return
 	}
 	defer file.Close()
 
 	fileType := header.Header.Get("Content-Type")
-
 	fileExtType, _, err := mime.ParseMediaType(fileType)
+	if err != nil {
+		respondWithError(w, http.StatusBadRequest, "Invalid content-type", err)
+		return
+	}
 	if fileExtType != "video/mp4" {
 		respondWithError(w, http.StatusBadRequest, "File type not supported", err)
 		return
-	}
-
-	fileExtension := ""
-	fileSlice := strings.Split(fileExtType, "/")
-	if len(fileSlice) < 2 {
-		respondWithError(w, http.StatusBadRequest, "File type not supported", err)
-		return
-	} else {
-		fileExtension = fileSlice[1]
 	}
 
 	tempFile, err := os.CreateTemp("", "tubely_temp.mp4")
@@ -86,6 +81,12 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if _, err = tempFile.Seek(0, io.SeekStart); err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error seeking file location", err)
+		return
+	}
+
+	directory := ""
 	aspectRatio, err := getVideoAspectRatio(tempFile.Name())
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Error getting aspect ratio", err)
@@ -93,11 +94,20 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	}
 	switch aspectRatio {
 	case "16:9":
-		aspectRatio = "landscape/"
+		directory = "landscape/"
 	case "9:16":
-		aspectRatio = "portrait/"
+		directory = "portrait/"
 	default:
-		aspectRatio = "other/"
+		directory = "other/"
+	}
+
+	fileExtension := ""
+	fileSlice := strings.Split(fileExtType, "/")
+	if len(fileSlice) < 2 {
+		respondWithError(w, http.StatusBadRequest, "File type not supported", err)
+		return
+	} else {
+		fileExtension = fileSlice[1]
 	}
 
 	key := make([]byte, 16)
@@ -107,14 +117,18 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	fileKey := hex.EncodeToString(key)
-	fileLink := fmt.Sprintf("%s%s.%s", aspectRatio, fileKey, fileExtension)
+	fileKey = path.Join(directory, fileKey)
 
-	strings.Join([]string{fileKey, fileExtension}, "/")
+	bucketKey := strings.Join([]string{cfg.s3Bucket, fileKey}, ",")
+	video.VideoURL = &bucketKey
 
-	if _, err = tempFile.Seek(0, io.SeekStart); err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Error seeking file location", err)
+	presignedURL, err := cfg.dbVideoToSignedVideo(video)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "error presigning url", err)
 		return
 	}
+
+	strings.Join([]string{fileKey, fileExtension}, "/")
 
 	processedFile, err := processVideoForFastStart(tempFile.Name())
 	if err != nil {
@@ -132,7 +146,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	_, err = cfg.s3Client.PutObject(r.Context(),
 		&s3.PutObjectInput{
 			Bucket:      &cfg.s3Bucket,
-			Key:         &fileLink,
+			Key:         &fileKey,
 			Body:        openedProcessedFile,
 			ContentType: &fileExtType,
 		},
@@ -141,7 +155,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		respondWithError(w, http.StatusInternalServerError, "Error putting object in bucket", err)
 		return
 	}
-	bucketUrl := fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", cfg.s3Bucket, cfg.s3Region, fileLink)
+	bucketUrl := fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", cfg.s3Bucket, cfg.s3Region, *presignedURL.VideoURL)
 	video.VideoURL = &bucketUrl
 
 	err = cfg.db.UpdateVideo(video)
@@ -150,5 +164,5 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	respondWithJSON(w, http.StatusOK, video)
+	respondWithJSON(w, http.StatusOK, presignedURL)
 }

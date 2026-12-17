@@ -82,7 +82,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	}
 
 	if _, err = tempFile.Seek(0, io.SeekStart); err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Error seeking file location", err)
+		respondWithError(w, http.StatusInternalServerError, "Could not reset file pointer", err)
 		return
 	}
 
@@ -119,16 +119,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	fileKey := hex.EncodeToString(key)
 	fileKey = path.Join(directory, fileKey)
 
-	bucketKey := strings.Join([]string{cfg.s3Bucket, fileKey}, ",")
-	video.VideoURL = &bucketKey
-
-	presignedURL, err := cfg.dbVideoToSignedVideo(video)
-	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "error presigning url", err)
-		return
-	}
-
-	strings.Join([]string{fileKey, fileExtension}, "/")
+	strings.Join([]string{fileKey, fileExtension}, ".")
 
 	processedFile, err := processVideoForFastStart(tempFile.Name())
 	if err != nil {
@@ -155,8 +146,8 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		respondWithError(w, http.StatusInternalServerError, "Error putting object in bucket", err)
 		return
 	}
-	bucketUrl := fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", cfg.s3Bucket, cfg.s3Region, *presignedURL.VideoURL)
-	video.VideoURL = &bucketUrl
+	cloudfrontURL := fmt.Sprintf("https://%s/%s", cfg.s3CfDistribution, fileKey)
+	video.VideoURL = &cloudfrontURL
 
 	err = cfg.db.UpdateVideo(video)
 	if err != nil {
@@ -164,5 +155,5 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	respondWithJSON(w, http.StatusOK, presignedURL)
+	respondWithJSON(w, http.StatusOK, video)
 }
